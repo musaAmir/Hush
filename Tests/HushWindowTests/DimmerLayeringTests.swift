@@ -261,4 +261,37 @@ final class DimmerLayeringTests: XCTestCase {
         XCTAssertGreaterThan(try XCTUnwrap(numbers.firstIndex(of: back.windowNumber)), index)
     }
 
+    @MainActor
+    func testAppearanceChangeDuringFocusFadeStillMovesTheShadeAndRemovesTheVeil() throws {
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.accessory); NSApp.finishLaunching()
+        guard let screen = NSScreen.screens.first else { throw XCTSkip("Requires a window server") }
+        func makeWindow(_ dx: CGFloat) -> NSWindow {
+            let window = NSWindow(contentRect: CGRect(x: screen.frame.midX + dx, y: screen.frame.midY - 100, width: 200, height: 200), styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false; window.orderFrontRegardless(); return window
+        }
+        let first = makeWindow(-260), second = makeWindow(60)
+        let dimmer = Dimmer(); dimmer.fadeDuration = 0.08
+        defer { dimmer.hide(); first.close(); second.close() }
+        dimmer.show(window: FocusedWindow(number: first.windowNumber, level: first.level.rawValue))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        let shades = NSApp.windows.compactMap { $0 as? DimmerPanel }.filter { $0.isVisible && $0.frame.size == screen.frame.size }
+        XCTAssertFalse(shades.isEmpty)
+
+        second.orderFrontRegardless()
+        dimmer.show(window: FocusedWindow(number: second.windowNumber, level: second.level.rawValue))
+        // An accessibility display option changing mid-fade reapplies the appearance.
+        dimmer.appearance = .init(effect: .dim, intensity: 0.5)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+        XCTAssertFalse(NSApp.windows.compactMap { $0 as? DimmerPanel }.contains { $0.isVisible && $0.frame.size == first.frame.size },
+                       "The veil over the previous window must not be left behind")
+        let info = try XCTUnwrap(CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]])
+        let numbers = info.compactMap { ($0[kCGWindowNumber as String] as? NSNumber)?.intValue }
+        let secondIndex = try XCTUnwrap(numbers.firstIndex(of: second.windowNumber))
+        let firstIndex = try XCTUnwrap(numbers.firstIndex(of: first.windowNumber))
+        for shade in shades {
+            let index = try XCTUnwrap(numbers.firstIndex(of: shade.windowNumber))
+            XCTAssertGreaterThan(index, secondIndex); XCTAssertLessThan(index, firstIndex)
+        }
+    }
 }
