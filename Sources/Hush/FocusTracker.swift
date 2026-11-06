@@ -21,6 +21,7 @@ final class FocusTracker {
     private var window: AXUIElement?
     private var pid: pid_t = 0
     private var observesMovement = false
+    private var retry = ObservationRetry()
     private let windowEvents = [kAXResizedNotification,
         kAXUIElementDestroyedNotification, kAXWindowMiniaturizedNotification, kAXWindowDeminiaturizedNotification]
 
@@ -122,12 +123,11 @@ final class FocusTracker {
         queue.async {
             if self.pid != frontPID {
                 self.clearObservation()
-                self.pid = frontPID
                 let element = AXUIElementCreateApplication(frontPID)
                 AXUIElementSetMessagingTimeout(element, 0.15)
                 self.app = element
                 var created: AXObserver?
-                if AXObserverCreate(frontPID, { _, _, event, context in
+                var results = [AXObserverCreate(frontPID, { _, _, event, context in
                     guard let context else { return }
                     let tracker = Unmanaged<FocusTracker>.fromOpaque(context).takeUnretainedValue()
                     let moved = (event as String) == kAXMovedNotification
@@ -135,14 +135,20 @@ final class FocusTracker {
                         if moved { tracker.windowMoved() }
                         else { tracker.refresh() }
                     }
-                }, &created) == .success, let created {
+                }, &created)]
+                if results[0] == .success, let created {
                     self.observer = created
                     let context = Unmanaged.passUnretained(self).toOpaque()
                     for event in [kAXFocusedWindowChangedNotification, kAXMainWindowChangedNotification, kAXWindowCreatedNotification] {
-                        AXObserverAddNotification(created, element, event as CFString, context)
+                        results.append(AXObserverAddNotification(created, element, event as CFString, context))
                     }
                     CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(created), .commonModes)
                 }
+                // A hung app answers .cannotComplete and sends no events after it recovers,
+                // so leave pid unset and ask again. Other errors won't change by asking.
+                if let delay = self.retry.delay(afterRegistering: frontPID, busy: results.contains(.cannotComplete)) {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + delay) { self.refresh() }
+                } else { self.pid = frontPID }
             }
             var focused: CFTypeRef?
             guard let app = self.app,

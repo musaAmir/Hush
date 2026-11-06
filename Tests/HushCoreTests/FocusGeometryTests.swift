@@ -36,6 +36,16 @@ final class FocusGeometryTests: XCTestCase {
         XCTAssertNil(WindowMatching.focusedWindow(ownerPID: 42, frame: CGRect(x: Double.nan, y: 0, width: 600, height: 400), candidates: candidates))
     }
 
+    func testBusyAppIsAskedAgainABoundedNumberOfTimes() {
+        var retry = ObservationRetry()
+        let delays = (0..<7).map { _ in retry.delay(afterRegistering: 42, busy: true) }
+        XCTAssertEqual(delays, [0.5, 1, 2, 4, nil, nil, nil])
+        // Another app starts fresh, and so does the same app once it has answered.
+        XCTAssertEqual(retry.delay(afterRegistering: 43, busy: true), 0.5)
+        XCTAssertNil(retry.delay(afterRegistering: 43, busy: false))
+        XCTAssertEqual(retry.delay(afterRegistering: 43, busy: true), 0.5)
+    }
+
     func testMatchingPreservesFloatingWindowLevelAndFrontToBackOrder() {
         let frame = CGRect(x: 20, y: 100, width: 600, height: 400)
         let candidates = [WindowCandidate(number: 12, level: 8, ownerPID: 42, frame: frame.insetBy(dx: -0.5, dy: -0.5)),
