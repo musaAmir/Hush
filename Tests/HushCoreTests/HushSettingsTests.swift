@@ -118,6 +118,13 @@ final class HushSettingsTests: XCTestCase {
         XCTAssertTrue(KeyboardShortcut.defaultToggle.matches(KeyboardShortcut(keyCode: 2, modifiers: 6, keyName: "d")))
         XCTAssertEqual(KeyboardShortcut.defaultToggle.display, "⌃⌥D")
     }
+    func testPauseEndsOnlyOnceItsEndTimeHasPassed() {
+        let now = Date()
+        XCTAssertFalse(PauseSchedule.hasEnded(until: nil, now: now))
+        XCTAssertFalse(PauseSchedule.hasEnded(until: now.addingTimeInterval(1), now: now))
+        XCTAssertTrue(PauseSchedule.hasEnded(until: now, now: now))
+        XCTAssertTrue(PauseSchedule.hasEnded(until: now.addingTimeInterval(-3600), now: now))
+    }
     func testExclusionsPersistDeduplicateAndResumeOtherApps() {
         let settings = HushSettings(defaults: defaults)
         let finder = ExcludedApplication(bundleID: "com.apple.finder", name: "Finder")

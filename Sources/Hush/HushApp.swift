@@ -40,6 +40,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopo
     private var pauseTimer: Timer?
     private var recordingShortcut = false
     private var displayObserver: NSObjectProtocol?
+    private var wakeObserver: NSObjectProtocol?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "").contains(where: { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }) {
@@ -84,6 +85,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopo
             self?.settingsWindow?.refreshAppearance()
             self?.syncControls()
         }
+        // The tracker stops listening while paused, and a pause can end during sleep.
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in self?.endExpiredPause() }
         applyAppearance(); configureGestures(); registerShortcuts(); applyEnabled()
         if needsWelcome { showWelcome() }
     }
@@ -92,6 +95,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopo
         gestures.onPeek = { _ in }; gestures.stop()
         tracker.stop(); dimmer.hide()
         if let displayObserver { NSWorkspace.shared.notificationCenter.removeObserver(displayObserver) }
+        if let wakeObserver { NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver) }
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if welcomeWindow != nil || !settings.hasSeenWelcome { showWelcome() }
@@ -99,7 +103,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopo
         return false
     }
     func applicationDidBecomeActive(_ notification: Notification) {
-        if let pausedUntil, pausedUntil <= Date() { pause(minutes: nil) }
+        endExpiredPause()
         refreshAccess(); syncControls(); tracker.refresh()
     }
     func applicationDidResignActive(_ notification: Notification) { settingsWindow?.cancelRecording() }
@@ -139,7 +143,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopo
         if controlPopover.isShown { controlPopover.performClose(nil); return }
         guard button.window != nil else { return }
         refreshAccess()
-        if let pausedUntil, pausedUntil <= Date() { pause(minutes: nil) }
+        endExpiredPause()
 
         let frontApp = currentExternalApp()
         let model = ControlPanelModel(status: status(for: frontApp), targetApp: frontApp)
@@ -293,6 +297,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSPopo
             permissionTimer?.invalidate()
             permissionTimer = nil
         }
+    }
+
+    private func endExpiredPause() {
+        if PauseSchedule.hasEnded(until: pausedUntil, now: Date()) { pause(minutes: nil) }
     }
 
     private func syncControls() {
