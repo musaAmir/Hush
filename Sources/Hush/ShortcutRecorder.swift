@@ -3,7 +3,8 @@ import Carbon
 import HushCore
 
 final class ShortcutRecorder: NSButton {
-    var shortcut: KeyboardShortcut? { didSet { updateTitle() } }
+    // stop() shows the latest value once recording ends.
+    var shortcut: KeyboardShortcut? { didSet { if monitor == nil { updateTitle() } } }
     var onChange: ((KeyboardShortcut?) -> String?)?
     var onMessage: ((String) -> Void)?
     var onRecordingChange: ((Bool) -> Void)?
