@@ -16,7 +16,7 @@ if gh release view "$TAG" >/dev/null 2>&1; then echo "Release $TAG already exist
 
 ./build.sh universal
 # Releases must keep the same identity, or every update resets Accessibility.
-codesign -dvv build/Hush.app 2>&1 | grep -q "^Authority=Hush Signing$" || { echo "Release must be signed with the Hush Signing certificate."; exit 1; }
+codesign -dvv build/Hush.app 2>&1 | grep "^Authority=Hush Signing$" >/dev/null || { echo "Release must be signed with the Hush Signing certificate."; exit 1; }
 rm -f "$ZIP"
 ditto -c -k --keepParent build/Hush.app "$ZIP"
 (cd build && shasum -a 256 "Hush-$VERSION.zip" > "Hush-$VERSION.sha256")
