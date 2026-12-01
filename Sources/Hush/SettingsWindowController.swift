@@ -4,50 +4,73 @@ import ServiceManagement
 import UniformTypeIdentifiers
 import HushCore
 import Sparkle
+import SwiftUI
 
 final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate {
     var onEnabledChange: ((Bool) -> Void)?
     var onPause: ((Int?) -> Void)?
     var onChange: (() -> Void)?
-    var onShortcutChange: ((ShortcutAction, KeyboardShortcut?) -> String?)?
+    var onShortcutChange: ((ShortcutAction, HushCore.KeyboardShortcut?) -> String?)?
     var onRecordingChange: ((Bool) -> Void)?
-    var onRequestAccess: (() -> Void)?
+    var onShowWelcome: (() -> Void)?
     var onClose: (() -> Void)?
     var onCheckForUpdates: (() -> Void)?
     private let settings: HushSettings
     private let updater: SPUUpdater
     private let tabs = NSTabView()
     private let navigation = NSTableView()
-    private let sections: [(title: String, symbol: String, color: NSColor)] = [
-        ("General", "gearshape.fill", .systemGray), ("Appearance", "circle.lefthalf.filled", .systemPink),
-        ("Shortcuts", "command", .systemTeal), ("Exceptions", "app.badge.checkmark.fill", .systemIndigo)
+    private let sections: [(title: String, symbol: String, summary: String)] = [
+        ("General", "gearshape", "Manage dimming, startup behavior, and window access."),
+        ("Appearance", "circle.lefthalf.filled", "The active window stays sharp with either background effect."),
+        ("Shortcuts", "command", "Control dimming from any app with a keyboard shortcut."),
+        ("Exceptions", "square.stack", "Choose which apps suspend dimming when they’re active."),
+        ("Gestures", "cursorarrow.motionlines", "Shake the cursor to toggle Hush or briefly clear the background."),
+        ("About", "info.circle", "Find updates, replay the welcome tour, or get help.")
     ]
     private let status = NSTextField(wrappingLabelWithString: "")
     private let permission = NSTextField(wrappingLabelWithString: "")
     private let shortcutMessage = NSTextField(wrappingLabelWithString: "")
     private let generalMessage = NSTextField(wrappingLabelWithString: "")
+    private let effectMessage = NSTextField(wrappingLabelWithString: "")
     private let enabledButton = NSSwitch()
+    private let login = NSSwitch()
+    private let requestAccessButton = NSButton(title: "Enable Accessibility…", target: nil, action: nil)
+    private let effectCards = EffectCardsModel()
+    private let gestureModifier = NSPopUpButton()
+    private let gestureSensitivity = NSPopUpButton()
+    private let gesturePeek = NSSwitch()
+    private let intensity = NSSlider(value: 0.45, minValue: 0.05, maxValue: 0.85, target: nil, action: nil)
+    private let blur = NSSlider(value: 0.62, minValue: 0, maxValue: 1, target: nil, action: nil)
+    private let grain = NSSlider(value: 0, minValue: 0, maxValue: 1, target: nil, action: nil)
     private let pauseButton = NSButton(title: "Pause", target: nil, action: nil)
     private let resumeButton = NSButton(title: "Resume", target: nil, action: nil)
     private let pauseLength = NSPopUpButton()
     private let duration = NSSlider(value: 0.5, minValue: 0.05, maxValue: 2, target: nil, action: nil)
     private let durationLabel = NSTextField(labelWithString: "")
     private let intensityLabel = NSTextField(labelWithString: "")
+    private let blurLabel = NSTextField(labelWithString: "")
+    private let grainLabel = NSTextField(labelWithString: "")
     private let curve = NSPopUpButton()
-    private let preview = FadePreviewView(frame: CGRect(x: 0, y: 0, width: 540, height: 150))
+    private let previewButton = NSButton(title: "Preview Fade", target: nil, action: nil)
+    private let preview = FadePreviewView(frame: CGRect(x: 0, y: 0, width: 540, height: 160))
+    private let fadePopover = NSPopover()
     private var recorders: [ShortcutAction: ShortcutRecorder] = [:]
     private let exclusionList = SettingsListView()
     // Width of a row inside a card; cards add 14pt padding on each side.
     private let width: CGFloat = 512
     private static let cardColor = NSColor(name: nil) { appearance in
-        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor(white: 1, alpha: 0.05) : NSColor(white: 0, alpha: 0.04)
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor(white: 1, alpha: 0.05) : NSColor(white: 0, alpha: 0.025)
+    }
+
+    private static let cardBorder = NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor(white: 1, alpha: 0.09) : NSColor(white: 0, alpha: 0.09)
     }
 
     init(settings: HushSettings, updater: SPUUpdater) {
         self.settings = settings; self.updater = updater
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 800, height: 640), styleMask: [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView], backing: .buffered, defer: false)
         window.title = "Hush Settings"; window.isReleasedWhenClosed = false
-        // An empty toolbar puts the page title beside the sidebar, as in System Settings.
+        window.titleVisibility = .hidden
         window.toolbar = NSToolbar(identifier: "HushSettings")
         window.toolbarStyle = .unified
         window.contentMinSize = NSSize(width: 780, height: 480)
@@ -57,25 +80,35 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTa
         let sidebar = NSViewController(); sidebar.view = NSView()
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("section"))
         navigation.addTableColumn(column); navigation.headerView = nil
-        navigation.style = .sourceList; navigation.rowHeight = 32
+        navigation.style = .sourceList; navigation.rowHeight = 34
         navigation.intercellSpacing = NSSize(width: 0, height: 2)
         navigation.backgroundColor = .clear
         navigation.allowsEmptySelection = false; navigation.allowsMultipleSelection = false
         navigation.focusRingType = .none; navigation.delegate = self; navigation.dataSource = self
         navigation.setAccessibilityLabel("Settings sections")
+        let mark = NSHostingView(rootView: HushMark(size: 31))
+        let brand = NSStackView(views: [mark, label("Hush", size: 17, weight: .semibold)])
+        brand.alignment = .centerY
+        brand.spacing = 9
+        brand.translatesAutoresizingMaskIntoConstraints = false
+        sidebar.view.addSubview(brand)
         let navigationScroll = NSScrollView()
         navigationScroll.drawsBackground = false; navigationScroll.documentView = navigation
         navigationScroll.automaticallyAdjustsContentInsets = false
         navigationScroll.translatesAutoresizingMaskIntoConstraints = false; sidebar.view.addSubview(navigationScroll)
         NSLayoutConstraint.activate([
-            navigationScroll.topAnchor.constraint(equalTo: sidebar.view.safeAreaLayoutGuide.topAnchor, constant: 6),
+            brand.topAnchor.constraint(equalTo: sidebar.view.safeAreaLayoutGuide.topAnchor, constant: 15),
+            brand.leadingAnchor.constraint(equalTo: sidebar.view.leadingAnchor, constant: 19),
+            mark.widthAnchor.constraint(equalToConstant: 31),
+            mark.heightAnchor.constraint(equalToConstant: 31),
+            navigationScroll.topAnchor.constraint(equalTo: brand.bottomAnchor, constant: 17),
             navigationScroll.leadingAnchor.constraint(equalTo: sidebar.view.leadingAnchor),
             navigationScroll.trailingAnchor.constraint(equalTo: sidebar.view.trailingAnchor),
             navigationScroll.bottomAnchor.constraint(equalTo: sidebar.view.bottomAnchor, constant: -12)
         ])
 
         tabs.tabViewType = .noTabsNoBorder
-        let pages = [general(), appearance(), shortcuts(), exceptions()]
+        let pages = [general(), appearance(), shortcuts(), exceptions(), gestures(), about()]
         for (index, content) in pages.enumerated() {
             let scroll = NSScrollView(); scroll.drawsBackground = false; scroll.hasVerticalScroller = true
             let document = SettingsDocumentView()
@@ -85,7 +118,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTa
                 document.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
                 content.widthAnchor.constraint(equalToConstant: width + 28),
                 content.centerXAnchor.constraint(equalTo: document.centerXAnchor),
-                content.topAnchor.constraint(equalTo: document.topAnchor, constant: 12),
+                content.topAnchor.constraint(equalTo: document.topAnchor, constant: 6),
                 content.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -28)
             ])
             let item = NSTabViewItem(identifier: index); item.view = scroll; tabs.addTabViewItem(item)
@@ -101,9 +134,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTa
         split.addSplitViewItem(detailItem)
         window.contentViewController = split
         navigation.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
-        window.title = sections[max(navigation.selectedRow, 0)].title
         window.setContentSize(NSSize(width: 800, height: 640))
-        window.center(); updateAppearance()
+        window.center(); refreshAppearance()
         // Pages taller than the window otherwise open scrolled under the toolbar.
         window.layoutIfNeeded()
         for case let scroll as NSScrollView in tabs.tabViewItems.compactMap(\.view) {
@@ -115,13 +147,20 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTa
 
     func updateState(enabled: Bool, pausedUntil: Date?, trusted: Bool, warnings: [String]) {
         enabledButton.state = enabled ? .on : .off
-        pauseButton.isEnabled = enabled && pausedUntil == nil
-        resumeButton.isEnabled = pausedUntil != nil
-        if let pausedUntil { status.stringValue = "Paused until \(pausedUntil.formatted(date: .omitted, time: .shortened))." }
-        else { status.stringValue = enabled ? "Dimming is on. Switch to another app to focus its window." : "Dimming is off. Your settings are kept for next time." }
+        login.state = SMAppService.mainApp.status == .enabled ? .on : .off
+        pauseButton.isEnabled = trusted && enabled && pausedUntil == nil
+        resumeButton.isHidden = pausedUntil == nil
+        pauseButton.isHidden = pausedUntil != nil
+        pauseLength.isHidden = pausedUntil != nil
+        if !trusted && enabled { status.stringValue = "Hush will start once Accessibility is enabled." }
+        else if let pausedUntil { status.stringValue = "Paused until \(pausedUntil.formatted(date: .omitted, time: .shortened))." }
+        else { status.stringValue = enabled ? "Hush is on. Switch to another app to focus its window." : "Hush is off." }
         permission.stringValue = trusted ? "Accessibility is enabled." : "Enable Accessibility to follow windows in other apps."
+        requestAccessButton.isHidden = trusted
         if !warnings.isEmpty { showMessage(warnings.joined(separator: "\n"), in: shortcutMessage) }
-        for (action, recorder) in recorders { recorder.shortcut = settings.shortcut(for: action) }
+        for (action, recorder) in recorders where recorder.shortcut != settings.shortcut(for: action) {
+            recorder.shortcut = settings.shortcut(for: action)
+        }
     }
     func cancelRecording() { recorders.values.forEach { $0.stop() } }
     func windowDidResignKey(_ notification: Notification) { cancelRecording() }
@@ -129,20 +168,17 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTa
     func numberOfRows(in tableView: NSTableView) -> Int { sections.count }
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let cell = NSTableCellView()
-        let badge = NSView(); badge.wantsLayer = true
-        badge.layer?.backgroundColor = sections[row].color.cgColor
-        badge.layer?.cornerRadius = 6; badge.layer?.cornerCurve = .continuous
-        let image = symbol(sections[row].symbol, size: 12); image.contentTintColor = .white
+        let image = symbol(sections[row].symbol, size: 14)
+        image.contentTintColor = .secondaryLabelColor
         let text = NSTextField(labelWithString: sections[row].title)
+        text.font = .systemFont(ofSize: 13, weight: .medium)
         cell.textField = text
-        [badge, image, text].forEach { $0.translatesAutoresizingMaskIntoConstraints = false }
-        badge.addSubview(image); cell.addSubview(badge); cell.addSubview(text)
+        [image, text].forEach { $0.translatesAutoresizingMaskIntoConstraints = false; cell.addSubview($0) }
         NSLayoutConstraint.activate([
-            badge.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 4),
-            badge.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
-            badge.widthAnchor.constraint(equalToConstant: 22), badge.heightAnchor.constraint(equalToConstant: 22),
-            image.centerXAnchor.constraint(equalTo: badge.centerXAnchor), image.centerYAnchor.constraint(equalTo: badge.centerYAnchor),
-            text.leadingAnchor.constraint(equalTo: badge.trailingAnchor, constant: 8),
+            image.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 6),
+            image.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+            image.widthAnchor.constraint(equalToConstant: 19),
+            text.leadingAnchor.constraint(equalTo: image.trailingAnchor, constant: 8),
             text.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
             text.trailingAnchor.constraint(lessThanOrEqualTo: cell.trailingAnchor, constant: -8)
         ])
@@ -151,74 +187,85 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTa
     func tableViewSelectionDidChange(_ notification: Notification) {
         let index = navigation.selectedRow
         guard sections.indices.contains(index), tabs.numberOfTabViewItems > index else { return }
-        cancelRecording(); tabs.selectTabViewItem(at: index); window?.title = sections[index].title
+        cancelRecording(); tabs.selectTabViewItem(at: index)
     }
 
     private func general() -> NSView {
-        let stack = page()
+        let stack = page(0)
         enabledButton.target = self; enabledButton.action = #selector(changeEnabled(_:))
-        enabledButton.setAccessibilityLabel("Enable dimming")
+        enabledButton.setAccessibilityLabel("Enable Hush")
         styleDetail(status)
-        pauseLength.addItems(withTitles: ["5 minutes", "15 minutes", "1 hour"]); pauseLength.selectItem(at: 1)
+        pauseLength.addItems(withTitles: PauseDuration.choices.map(\.title)); pauseLength.selectItem(at: 1)
         pauseLength.setAccessibilityLabel("Pause duration")
         pauseButton.target = self; pauseButton.action = #selector(pause)
         resumeButton.target = self; resumeButton.action = #selector(resume)
-        stack.addArrangedSubview(group("Dimming", [row(label("Enable dimming"), enabledButton), row(label("Take a break"), pauseLength, pauseButton, resumeButton)], footer: [status]))
+        let displayPicker = NSPopUpButton()
+        setupPicker(displayPicker, titles: DisplayScope.allCases.map(\.title), selection: DisplayScope.allCases.firstIndex(of: settings.displayScope), label: "Display coverage", action: #selector(changeScope(_:)))
+        stack.addArrangedSubview(group("Focus", [
+            row(label("Enable Hush"), enabledButton),
+            row(label("Take a break"), pauseLength, pauseButton, resumeButton),
+            row(label("Display coverage"), displayPicker)
+        ], footer: [status, detail("Active Display applies the effect where most of the focused window is visible.")]))
 
-        let startup = NSPopUpButton(); startup.addItems(withTitles: ["Remember previous state", "Always enable dimming", "Start with dimming off"])
+        let startup = NSPopUpButton(); startup.addItems(withTitles: ["Remember previous state", "Always turn Hush on", "Start with Hush off"])
         startup.selectItem(at: StartupBehavior.allCases.firstIndex(of: settings.startup) ?? 0)
-        startup.setAccessibilityLabel("Dimming at launch")
+        startup.setAccessibilityLabel("Hush at launch")
         startup.target = self; startup.action = #selector(changeStartup(_:))
-        let login = NSSwitch(); login.target = self; login.action = #selector(changeLogin(_:))
+        login.target = self; login.action = #selector(changeLogin(_:))
         login.setAccessibilityLabel("Launch Hush at login")
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
         styleDetail(generalMessage)
-        stack.addArrangedSubview(group("Startup", [row(label("Dimming at launch"), startup), row(label("Launch Hush at login"), login)], footer: [generalMessage]))
+        stack.addArrangedSubview(group("Startup", [row(label("Hush at launch"), startup), row(label("Launch Hush at login"), login)], footer: [generalMessage]))
         showMessage("", in: generalMessage)
 
         styleDetail(permission)
-        let access = row(label("Window access"), NSButton(title: "Enable Accessibility…", target: self, action: #selector(requestAccess)), NSButton(title: "Open System Settings", target: self, action: #selector(openAccess)))
-        stack.addArrangedSubview(group("Accessibility", [access], footer: [permission, detail("Hush uses window events. It never records your screen or sends data anywhere.")]))
-
-        let automatic = NSSwitch(); automatic.target = self; automatic.action = #selector(changeAutomaticUpdates(_:))
-        automatic.state = updater.automaticallyChecksForUpdates ? .on : .off
-        automatic.setAccessibilityLabel("Check for updates automatically")
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "–"
-        stack.addArrangedSubview(group("Updates", [
-            row(label("Check for updates automatically"), automatic),
-            row(label("Hush \(version)"), NSButton(title: "Check Now", target: self, action: #selector(checkForUpdates)))
-        ], footer: [detail("Updates come from Hush releases on GitHub.")]))
+        requestAccessButton.target = self; requestAccessButton.action = #selector(requestAccess)
+        let access = row(label("Window access"), requestAccessButton, NSButton(title: "Open System Settings", target: self, action: #selector(openAccess)))
+        stack.addArrangedSubview(group("Accessibility", [access], footer: [permission, detail("Hush follows window events. It never records your screen or collects analytics.")]))
         return stack
     }
     private func appearance() -> NSView {
-        let stack = page()
-        preview.widthAnchor.constraint(equalToConstant: width + 28).isActive = true
-        preview.heightAnchor.constraint(equalToConstant: 150).isActive = true
-        stack.addArrangedSubview(preview)
-        let intensity = NSSlider(value: settings.intensity, minValue: 0.05, maxValue: 0.85, target: self, action: #selector(changeIntensity(_:)))
-        intensity.isContinuous = true; intensity.setAccessibilityLabel("Dimming intensity")
-        intensity.widthAnchor.constraint(equalToConstant: 240).isActive = true
-        valueLabel(intensityLabel)
-        stack.addArrangedSubview(group("Background", [row(label("Dimming intensity"), intensity, intensityLabel)]))
+        let stack = page(1)
+        effectCards.select = { [weak self] effect in
+            guard let self, self.settings.effect != effect else { return }
+            self.settings.effect = effect
+            self.refreshAppearance()
+            self.onChange?()
+        }
+        let cards = NSHostingView(rootView: EffectCards(model: effectCards))
+        cards.widthAnchor.constraint(equalToConstant: width + 28).isActive = true
+        cards.heightAnchor.constraint(equalToConstant: 154).isActive = true
+        stack.addArrangedSubview(cards)
+
+        let tintPicker = NSPopUpButton()
+        setupPicker(tintPicker, titles: FocusTint.allCases.map(\.title), selection: FocusTint.allCases.firstIndex(of: settings.tint), label: "Tint", action: #selector(changeTint(_:)))
+        styleDetail(effectMessage)
+        stack.addArrangedSubview(group("Background", [
+            effectSlider("Blur", symbol: "drop", slider: blur, value: blurLabel, action: #selector(changeBlur(_:))),
+            effectSlider("Darkness", symbol: "moon", slider: intensity, value: intensityLabel, action: #selector(changeIntensity(_:))),
+            effectSlider("Grain", symbol: "waveform", slider: grain, value: grainLabel, action: #selector(changeGrain(_:))),
+            row(effectLabel("Tint", symbol: "paintpalette"), tintPicker)
+        ], footer: [effectMessage]))
 
         let fade = NSSwitch(); fade.target = self; fade.action = #selector(changeFade(_:))
-        fade.state = settings.fadesEnabled ? .on : .off; fade.setAccessibilityLabel("Fade between windows")
+        fade.state = settings.fadesEnabled ? .on : .off; fade.setAccessibilityLabel("Enable fades")
         duration.target = self; duration.action = #selector(changeDuration(_:)); duration.isContinuous = true
         duration.doubleValue = settings.fadeDuration; duration.setAccessibilityLabel("Fade duration")
         duration.widthAnchor.constraint(equalToConstant: 240).isActive = true
         valueLabel(durationLabel)
+        previewButton.target = self; previewButton.action = #selector(previewFade)
         curve.addItems(withTitles: ["Smooth", "Linear"]); curve.selectItem(at: settings.fadeCurve == .smooth ? 0 : 1)
         curve.setAccessibilityLabel("Transition curve")
         curve.target = self; curve.action = #selector(changeCurve(_:))
         stack.addArrangedSubview(group("Transitions", [
-            row(label("Fade between windows"), fade),
+            row(label("Enable fades"), fade),
             row(label("Fade duration"), duration, durationLabel),
-            row(label("Transition curve"), curve, NSButton(title: "Preview Fade", target: self, action: #selector(previewFade)))
-        ], footer: [detail("Fades respect Reduce Motion. Moving a window always stays immediate.")]))
+            row(label("Transition curve"), curve, previewButton)
+        ], footer: [detail("The previous window fades into the background while the newly active window stays sharp. Hush respects Reduce Motion.")]))
         return stack
     }
     private func shortcuts() -> NSView {
-        let stack = page()
+        let stack = page(2)
         var rows: [NSView] = []
         for action in ShortcutAction.allCases {
             let recorder = ShortcutRecorder(shortcut: settings.shortcut(for: action))
@@ -243,18 +290,74 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTa
         return stack
     }
     private func exceptions() -> NSView {
-        let stack = page()
+        let stack = page(3)
         exclusionList.orientation = .vertical; exclusionList.alignment = .leading; exclusionList.spacing = 10
         let add = NSButton(title: "Add App…", target: self, action: #selector(addExclusion))
         add.image = NSImage(systemSymbolName: "plus", accessibilityDescription: nil); add.imagePosition = .imageLeading; add.setAccessibilityLabel("Add app to exceptions")
-        stack.addArrangedSubview(group("Excluded Apps", [exclusionList], footer: [detail("Dimming pauses while an excluded app is active and resumes when you switch away.")]))
+        stack.addArrangedSubview(group("Excluded Apps", [exclusionList], footer: [detail("Hush pauses while an excluded app is active and resumes when you switch away.")]))
         let actions = NSStackView(); actions.setViews([add], in: .trailing)
         actions.widthAnchor.constraint(equalToConstant: width + 28).isActive = true
         stack.addArrangedSubview(actions)
-        reloadExclusions()
+        refreshExclusions()
         return stack
     }
-    private func reloadExclusions() {
+    private func gestures() -> NSView {
+        let stack = page(4)
+        let enabled = NSSwitch()
+        enabled.state = settings.shakeEnabled ? .on : .off
+        enabled.target = self; enabled.action = #selector(changeShakeEnabled(_:))
+        enabled.setAccessibilityLabel("Cursor shake gestures")
+        setupPicker(gestureModifier, titles: ShakeModifier.allCases.map(\.title), selection: ShakeModifier.allCases.firstIndex(of: settings.shakeModifier), label: "Modifier to toggle Hush", action: #selector(changeShakeModifier(_:)))
+        setupPicker(gestureSensitivity, titles: ShakeSensitivity.allCases.map(\.title), selection: ShakeSensitivity.allCases.firstIndex(of: settings.shakeSensitivity), label: "Shake sensitivity", action: #selector(changeShakeSensitivity(_:)))
+        gesturePeek.state = settings.shakePeekEnabled ? .on : .off
+        gesturePeek.target = self; gesturePeek.action = #selector(changeShakePeek(_:))
+        gesturePeek.setAccessibilityLabel("Hold Shift and shake to peek")
+        stack.addArrangedSubview(group("Cursor Shake", [
+            row(label("Enable cursor shake"), enabled),
+            row(label("Modifier to toggle Hush"), gestureModifier),
+            row(label("Sensitivity"), gestureSensitivity),
+            row(label("Hold Shift and shake to peek"), gesturePeek)
+        ], footer: [detail("Move the cursor quickly left and right. To peek, keep Shift held while you look behind the active window, then release it to restore the effect.")]))
+        refreshGestureControls()
+        return stack
+    }
+
+    private func refreshGestureControls() {
+        gestureModifier.isEnabled = settings.shakeEnabled
+        gestureSensitivity.isEnabled = settings.shakeEnabled
+        gesturePeek.isEnabled = settings.shakeEnabled
+    }
+
+    private func setupPicker(_ picker: NSPopUpButton, titles: [String], selection: Int?, label: String, action: Selector) {
+        picker.addItems(withTitles: titles)
+        picker.selectItem(at: selection ?? 0)
+        picker.setAccessibilityLabel(label)
+        picker.target = self
+        picker.action = action
+    }
+
+    private func about() -> NSView {
+        let stack = page(5)
+        let automatic = NSSwitch()
+        automatic.target = self; automatic.action = #selector(changeAutomaticUpdates(_:))
+        automatic.state = updater.automaticallyChecksForUpdates ? .on : .off
+        automatic.setAccessibilityLabel("Check for updates automatically")
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
+        stack.addArrangedSubview(group("Updates", [
+            row(label("Hush \(version)", weight: .medium), NSButton(title: "Check Now", target: self, action: #selector(checkForUpdates))),
+            row(label("Check for updates automatically"), automatic)
+        ], footer: [detail("Updates come from Hush releases on GitHub.")]))
+        stack.addArrangedSubview(group("Help", [
+            row(label("Welcome tour"), NSButton(title: "Replay Tour", target: self, action: #selector(replayTour))),
+            row(label("Hush website"), NSButton(title: "Visit Website ↗", target: self, action: #selector(openWebsite))),
+            row(label("Feedback and support"), NSButton(title: "Open GitHub Issues ↗", target: self, action: #selector(openIssues)))
+        ]))
+        stack.addArrangedSubview(group("Privacy", [
+            row(detail("Window information stays on this Mac. Hush has no account, screen recording, or analytics. Automatic update checks can be turned off above."))
+        ]))
+        return stack
+    }
+    func refreshExclusions() {
         exclusionList.arrangedSubviews.forEach { exclusionList.removeArrangedSubview($0); $0.removeFromSuperview() }
         let values = settings.exclusions
         if values.isEmpty {
@@ -264,7 +367,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTa
             let icon = symbol("square.dashed", size: 24); icon.contentTintColor = .tertiaryLabelColor
             empty.addArrangedSubview(icon)
             empty.addArrangedSubview(label("No excluded apps", weight: .medium))
-            empty.addArrangedSubview(detail("Dimming works in every app."))
+            empty.addArrangedSubview(detail("The background effect applies in every app."))
             exclusionList.addArrangedSubview(empty)
         }
         for (index, app) in values.enumerated() {
@@ -287,24 +390,116 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTa
     }
 
     @objc private func changeEnabled(_ sender: NSSwitch) { onEnabledChange?(sender.state == .on) }
-    @objc private func pause() { onPause?([5, 15, 60][pauseLength.indexOfSelectedItem]) }
+    @objc private func pause() {
+        let index = pauseLength.indexOfSelectedItem
+        guard PauseDuration.choices.indices.contains(index) else { return }
+        onPause?(PauseDuration.choices[index].minutes)
+    }
     @objc private func resume() { onPause?(nil) }
     @objc private func changeStartup(_ sender: NSPopUpButton) { settings.startup = StartupBehavior.allCases[sender.indexOfSelectedItem] }
-    @objc private func changeIntensity(_ sender: NSSlider) { settings.intensity = sender.doubleValue; updateAppearance(); onChange?() }
-    @objc private func changeFade(_ sender: NSSwitch) { settings.fadesEnabled = sender.state == .on; updateAppearance(); onChange?() }
-    @objc private func changeDuration(_ sender: NSSlider) { settings.fadeDuration = sender.doubleValue; updateAppearance(); onChange?() }
-    @objc private func changeCurve(_ sender: NSPopUpButton) { settings.fadeCurve = sender.indexOfSelectedItem == 0 ? .smooth : .linear; updateAppearance(); onChange?() }
-    @objc private func previewFade() { preview.play(duration: settings.effectiveFadeDuration(reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion), curve: settings.fadeCurve) }
-    private func updateAppearance() {
-        intensityLabel.stringValue = "\(Int((settings.intensity * 100).rounded()))%"
+    @objc private func changeScope(_ sender: NSPopUpButton) {
+        settings.displayScope = DisplayScope.allCases[sender.indexOfSelectedItem]
+        onChange?()
+    }
+    @objc private func changeTint(_ sender: NSPopUpButton) {
+        settings.tint = FocusTint.allCases[sender.indexOfSelectedItem]
+        refreshAppearance()
+        onChange?()
+    }
+    @objc private func changeShakeEnabled(_ sender: NSSwitch) {
+        settings.shakeEnabled = sender.state == .on
+        refreshGestureControls()
+        onChange?()
+    }
+    @objc private func changeShakeModifier(_ sender: NSPopUpButton) {
+        settings.shakeModifier = ShakeModifier.allCases[sender.indexOfSelectedItem]
+        onChange?()
+    }
+    @objc private func changeShakeSensitivity(_ sender: NSPopUpButton) {
+        settings.shakeSensitivity = ShakeSensitivity.allCases[sender.indexOfSelectedItem]
+        onChange?()
+    }
+    @objc private func changeShakePeek(_ sender: NSSwitch) {
+        settings.shakePeekEnabled = sender.state == .on
+        onChange?()
+    }
+    @objc private func changeBlur(_ sender: NSSlider) {
+        settings.blurAmount = sender.doubleValue
+        refreshAppearance()
+        onChange?()
+    }
+    @objc private func changeGrain(_ sender: NSSlider) {
+        settings.grainAmount = sender.doubleValue
+        refreshAppearance()
+        onChange?()
+    }
+    @objc private func changeIntensity(_ sender: NSSlider) { settings.intensity = sender.doubleValue; refreshAppearance(); onChange?() }
+    @objc private func changeFade(_ sender: NSSwitch) { settings.fadesEnabled = sender.state == .on; refreshAppearance(); onChange?() }
+    @objc private func changeDuration(_ sender: NSSlider) { settings.fadeDuration = sender.doubleValue; refreshAppearance(); onChange?() }
+    @objc private func changeCurve(_ sender: NSPopUpButton) { settings.fadeCurve = sender.indexOfSelectedItem == 0 ? .smooth : .linear; refreshAppearance(); onChange?() }
+    @objc private func previewFade() {
+        if fadePopover.contentViewController == nil {
+            let controller = NSViewController()
+            controller.view = preview
+            fadePopover.contentViewController = controller
+            fadePopover.contentSize = preview.frame.size
+            fadePopover.behavior = .transient
+        }
+        fadePopover.show(relativeTo: previewButton.bounds, of: previewButton, preferredEdge: .minY)
+        preview.play(duration: settings.effectiveFadeDuration(reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion), curve: settings.fadeCurve)
+    }
+    func refreshAppearance() {
+        intensity.doubleValue = settings.intensity
+        blur.doubleValue = settings.blurAmount
+        grain.doubleValue = settings.grainAmount
+        intensityLabel.stringValue = settings.intensity.formatted(.percent.precision(.fractionLength(0)))
+        blurLabel.stringValue = settings.blurAmount.formatted(.percent.precision(.fractionLength(0)))
+        grainLabel.stringValue = settings.grainAmount.formatted(.percent.precision(.fractionLength(0)))
         durationLabel.stringValue = String(format: "%.2f s", settings.fadeDuration)
         duration.isEnabled = settings.fadesEnabled; curve.isEnabled = settings.fadesEnabled
-        preview.intensity = settings.intensity
+        let workspace = NSWorkspace.shared
+        previewButton.isEnabled = settings.effectiveFadeDuration(reduceMotion: workspace.accessibilityDisplayShouldReduceMotion) > 0
+        let effect = settings.effect.respectingReduceTransparency(workspace.accessibilityDisplayShouldReduceTransparency)
+        let look = BackdropAppearance(effect: settings.effect, tint: settings.tint, intensity: settings.intensity,
+                                      blurAmount: settings.blurAmount, grainAmount: settings.grainAmount)
+        if effectCards.appearance != look { effectCards.appearance = look }
+        blur.isEnabled = effect == .blur
+        showMessage(effect == settings.effect ? "" : "Reduce Transparency is on. Hush is using dimming.", in: effectMessage)
+        var effectiveLook = look
+        effectiveLook.effect = effect
+        if preview.backdrop != effectiveLook { preview.backdrop = effectiveLook }
     }
+
+    private func effectSlider(_ title: String, symbol: String, slider: NSSlider, value: NSTextField, action: Selector) -> NSView {
+        slider.target = self
+        slider.action = action
+        slider.isContinuous = true
+        slider.setAccessibilityLabel(title)
+        slider.widthAnchor.constraint(equalToConstant: 240).isActive = true
+        valueLabel(value)
+        return row(effectLabel(title, symbol: symbol), slider, value)
+    }
+
+    private func effectLabel(_ title: String, symbol name: String) -> NSView {
+        let icon = symbol(name, size: 12)
+        icon.contentTintColor = .secondaryLabelColor
+        icon.widthAnchor.constraint(equalToConstant: 17).isActive = true
+        let text = NSStackView(views: [icon, label(title)])
+        text.spacing = 7
+        text.alignment = .centerY
+        return text
+    }
+
     @objc private func changeAutomaticUpdates(_ sender: NSSwitch) { updater.automaticallyChecksForUpdates = sender.state == .on }
     @objc private func checkForUpdates() { onCheckForUpdates?() }
-    @objc private func requestAccess() { onRequestAccess?() }
-    @objc private func openAccess() { NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!) }
+    @objc private func replayTour() { onShowWelcome?() }
+    @objc private func requestAccess() { AccessibilityAccess.request() }
+    @objc private func openAccess() { AccessibilityAccess.openSystemSettings() }
+    @objc private func openWebsite() { openLink("https://musaamir.github.io/Hush/") }
+    @objc private func openIssues() { openLink("https://github.com/musaAmir/Hush/issues") }
+    private func openLink(_ address: String) {
+        if let url = URL(string: address) { NSWorkspace.shared.open(url) }
+    }
     @objc private func changeLogin(_ sender: NSSwitch) {
         do {
             if sender.state == .on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
@@ -336,13 +531,13 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTa
                 let name = bundle.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? bundle.object(forInfoDictionaryKey: "CFBundleName") as? String ?? url.deletingPathExtension().lastPathComponent
                 values.append(ExcludedApplication(bundleID: id, name: name))
             }
-            self.settings.exclusions = values; self.reloadExclusions(); self.onChange?()
+            self.settings.exclusions = values; self.refreshExclusions(); self.onChange?()
         }
     }
     @objc private func removeExclusion(_ sender: NSButton) {
         var values = settings.exclusions
         guard values.indices.contains(sender.tag) else { return }
-        values.remove(at: sender.tag); settings.exclusions = values; reloadExclusions(); onChange?()
+        values.remove(at: sender.tag); settings.exclusions = values; refreshExclusions(); onChange?()
     }
 
     private func vertical(spacing: CGFloat) -> NSStackView {
@@ -369,7 +564,15 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTa
         // Collapse a footer whose only notes are empty messages.
         if let notes = field.superview as? NSStackView { notes.isHidden = notes.arrangedSubviews.allSatisfy(\.isHidden) }
     }
-    private func page() -> NSStackView { vertical(spacing: 24) }
+    private func page(_ index: Int) -> NSStackView {
+        let stack = vertical(spacing: 23)
+        let heading = vertical(spacing: 4)
+        let title = label(sections[index].title, size: 26, weight: .semibold)
+        heading.addArrangedSubview(title)
+        heading.addArrangedSubview(detail(sections[index].summary))
+        stack.addArrangedSubview(heading)
+        return stack
+    }
     // A bold heading, a rounded card of rows split by hairlines, then optional footnotes.
     private func group(_ title: String, _ rows: [NSView], footer: [NSView] = []) -> NSView {
         let section = vertical(spacing: 8)
@@ -377,8 +580,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTa
         heading.edgeInsets = NSEdgeInsets(top: 0, left: 10, bottom: 0, right: 0)
         section.addArrangedSubview(heading)
         let box = NSBox(); box.boxType = .custom; box.titlePosition = .noTitle
-        box.fillColor = Self.cardColor; box.borderWidth = 0
-        box.cornerRadius = 10; box.contentViewMargins = .zero
+        box.fillColor = Self.cardColor; box.borderColor = Self.cardBorder; box.borderWidth = 1
+        box.cornerRadius = 15; box.contentViewMargins = .zero
         let contents = vertical(spacing: 10)
         for (index, view) in rows.enumerated() {
             if index > 0 { contents.addArrangedSubview(divider()) }
@@ -428,8 +631,18 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTa
 }
 
 extension ShortcutAction {
-    var title: String { switch self { case .toggle: return "Toggle dimming"; case .enable: return "Enable dimming"; case .disable: return "Disable dimming" } }
-    var identifier: UInt32 { switch self { case .toggle: return 1; case .enable: return 2; case .disable: return 3 } }
+    var title: String {
+        switch self {
+        case .toggle: "Toggle Hush"
+        case .enable: "Turn Hush on"
+        case .disable: "Turn Hush off"
+        case .switchEffect: "Switch background effect"
+        case .toggleAppException: "Include or exclude active app"
+        }
+    }
+    var identifier: UInt32 {
+        switch self { case .toggle: 1; case .enable: 2; case .disable: 3; case .switchEffect: 4; case .toggleAppException: 5 }
+    }
 }
 
 private final class SettingsListView: NSStackView {
@@ -443,34 +656,101 @@ private final class SettingsDocumentView: NSView {
 }
 
 private final class FadePreviewView: NSView {
-    var intensity: Double = 0.45 { didSet { setShade() } }
-    private let shade = NSView()
+    var backdrop = BackdropAppearance() {
+        didSet { shade.apply(backdrop); setShade() }
+    }
+    private let shade = BackdropView(frame: NSRect(x: 0, y: 0, width: 241, height: 135), blendingMode: .withinWindow, cornerRadius: 13)
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        wantsLayer = true; layer?.backgroundColor = NSColor(calibratedRed: 0.84, green: 0.82, blue: 0.79, alpha: 1).cgColor
-        layer?.cornerRadius = 14; layer?.masksToBounds = true
-        let background = NSView(frame: CGRect(x: 28, y: 38, width: 235, height: 90))
-        background.wantsLayer = true; background.layer?.backgroundColor = NSColor.white.cgColor; background.layer?.cornerRadius = 10
-        addSubview(background)
-        let backText = NSTextField(labelWithString: "Other windows"); backText.textColor = .darkGray; backText.frame = CGRect(x: 48, y: 92, width: 160, height: 18); addSubview(backText)
-        shade.frame = bounds; shade.autoresizingMask = [.width, .height]; shade.wantsLayer = true; shade.layer?.backgroundColor = NSColor.black.cgColor; addSubview(shade)
-        let front = NSView(frame: CGRect(x: 256, y: 18, width: 236, height: 110))
-        front.wantsLayer = true; front.layer?.backgroundColor = NSColor(calibratedWhite: 0.98, alpha: 1).cgColor; front.layer?.cornerRadius = 12
-        addSubview(front)
-        let text = NSTextField(labelWithString: "Room to focus."); text.font = .systemFont(ofSize: 15, weight: .medium); text.textColor = .darkGray; text.frame = CGRect(x: 28, y: 51, width: 180, height: 22); front.addSubview(text)
+        wantsLayer = true
+        layer?.cornerRadius = 15
+        layer?.cornerCurve = .continuous
+        layer?.masksToBounds = true
+        layer?.borderWidth = 1
+        layer?.borderColor = NSColor.white.withAlphaComponent(0.12).cgColor
+        let gradient = CAGradientLayer()
+        gradient.frame = bounds
+        gradient.colors = [NSColor(srgbRed: 0.16, green: 0.23, blue: 0.15, alpha: 1).cgColor,
+                           NSColor(srgbRed: 0.06, green: 0.10, blue: 0.08, alpha: 1).cgColor]
+        gradient.startPoint = CGPoint(x: 0, y: 1)
+        gradient.endPoint = CGPoint(x: 1, y: 0)
+        layer?.addSublayer(gradient)
+
+        let scene = NSView(frame: NSRect(x: 282, y: 13, width: 241, height: 135))
+        addSubview(scene)
+        scene.addSubview(Self.previewWindow(frame: NSRect(x: 3, y: 43, width: 143, height: 79), active: false))
+        scene.addSubview(Self.previewWindow(frame: NSRect(x: 99, y: 4, width: 134, height: 82), active: false))
+        shade.apply(backdrop)
+        scene.addSubview(shade)
+        scene.addSubview(Self.previewWindow(frame: NSRect(x: 45, y: 24, width: 153, height: 88), active: true))
+
+        let title = NSTextField(labelWithString: "Focus preview")
+        title.font = .systemFont(ofSize: 21, weight: .semibold)
+        title.textColor = .white
+        title.frame = NSRect(x: 20, y: 80, width: 248, height: 27)
+        addSubview(title)
+        let note = NSTextField(labelWithString: "The active window stays clear.")
+        note.font = .systemFont(ofSize: 12)
+        note.textColor = NSColor.white.withAlphaComponent(0.75)
+        note.frame = NSRect(x: 21, y: 57, width: 248, height: 19)
+        addSubview(note)
         setShade()
-        setAccessibilityElement(true); setAccessibilityRole(.image); setAccessibilityLabel("Dimming preview")
+        setAccessibilityElement(true)
+        setAccessibilityRole(.image)
+        setAccessibilityLabel("Focus preview. The active window stays clear.")
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private static func previewWindow(frame: NSRect, active: Bool) -> NSView {
+        let window = NSView(frame: frame)
+        window.wantsLayer = true
+        guard let layer = window.layer else { return window }
+        let accent = NSColor(srgbRed: 0.77, green: 0.89, blue: 0.66, alpha: 1)
+        layer.backgroundColor = (active ? NSColor(srgbRed: 0.19, green: 0.26, blue: 0.19, alpha: 1) : NSColor(srgbRed: 0.28, green: 0.35, blue: 0.29, alpha: 1)).cgColor
+        layer.cornerRadius = 10
+        layer.cornerCurve = .continuous
+        layer.borderWidth = 1
+        layer.borderColor = (active ? accent.withAlphaComponent(0.57) : NSColor.white.withAlphaComponent(0.27)).cgColor
+        layer.shadowColor = NSColor.black.cgColor
+        layer.shadowOpacity = active ? 0.35 : 0.12
+        layer.shadowRadius = 9
+        layer.shadowOffset = CGSize(width: 0, height: -4)
+        for index in 0..<3 {
+            let dot = CALayer()
+            dot.frame = CGRect(x: 12 + index * 8, y: Int(frame.height) - 15, width: 4, height: 4)
+            dot.cornerRadius = 2
+            dot.backgroundColor = NSColor.white.withAlphaComponent(0.35).cgColor
+            layer.addSublayer(dot)
+        }
+        let rule = CALayer()
+        rule.frame = CGRect(x: 0, y: frame.height - 22, width: frame.width, height: 1)
+        rule.backgroundColor = NSColor.white.withAlphaComponent(0.13).cgColor
+        layer.addSublayer(rule)
+        if active {
+            let label = NSTextField(labelWithString: "Focused window")
+            label.frame = NSRect(x: 12, y: 33, width: 130, height: 18)
+            label.font = .systemFont(ofSize: 12, weight: .semibold)
+            label.textColor = .white
+            window.addSubview(label)
+        }
+        for (index, width) in [61, 43].enumerated() {
+            let line = CALayer()
+            line.frame = CGRect(x: 12, y: (active ? 25 : 41) - index * 7, width: width, height: 2)
+            line.cornerRadius = 1
+            line.backgroundColor = NSColor.white.withAlphaComponent(0.26).cgColor
+            layer.addSublayer(line)
+        }
+        return window
+    }
     private func setShade() {
         CATransaction.begin(); CATransaction.setDisableActions(true)
-        shade.layer?.removeAnimation(forKey: "preview.fade"); shade.layer?.opacity = Float(intensity)
+        shade.layer?.removeAnimation(forKey: "preview.fade"); shade.layer?.opacity = backdrop.opacity
         CATransaction.commit()
     }
     func play(duration: Double, curve: FadeCurve) {
         setShade()
         guard duration > 0 else { return }
-        let animation = CABasicAnimation(keyPath: "opacity"); animation.fromValue = 0; animation.toValue = Float(intensity); animation.duration = duration
+        let animation = CABasicAnimation(keyPath: "opacity"); animation.fromValue = 0; animation.toValue = backdrop.opacity; animation.duration = duration
         animation.timingFunction = CAMediaTimingFunction(name: curve == .smooth ? .easeInEaseOut : .linear)
         shade.layer?.add(animation, forKey: "preview.fade")
     }

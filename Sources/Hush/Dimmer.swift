@@ -15,20 +15,35 @@ final class Dimmer {
     var fadeDuration: Double = 0 {
         didSet {
             if fadeDuration <= 0 {
+                finishBlurFades()
                 if focusedWindow == nil { hide() }
                 else if let focusedWindow {
                     transitionID += 1; veil?.orderOut(nil); place(below: focusedWindow)
-                    animate(to: Float(FocusGeometry.opacity(opacity)), duration: 0)
+                    animate(to: appearance.opacity, duration: 0)
                 }
             }
         }
     }
     var fadeCurve: FadeCurve = .smooth
-    var opacity: Double = 0.45 {
+    var displayScope: DisplayScope = .allDisplays
+    var appearance = BackdropAppearance() {
         didSet {
-            guard focusedWindow != nil else { return }
-            transitionID += 1
-            animate(to: Float(FocusGeometry.opacity(opacity)), duration: min(fadeDuration, 0.15))
+            guard oldValue != appearance else { return }
+            for panel in panels { (panel.contentView as? BackdropView)?.apply(appearance) }
+            if let focusedWindow, veil?.isVisible == true {
+                transitionID += 1
+                place(below: focusedWindow)
+                veil?.orderOut(nil)
+            }
+            if appearance.effect == .blur {
+                veil?.close()
+                veil = nil
+            } else {
+                (veil?.contentView as? BackdropView)?.apply(appearance)
+            }
+            if focusedWindow != nil, oldValue.opacity != appearance.opacity || oldValue.effect != appearance.effect {
+                animate(to: appearance.opacity, duration: min(fadeDuration, 0.15))
+            }
         }
     }
 
@@ -40,43 +55,65 @@ final class Dimmer {
         guard animated, fadeDuration > 0, panels.contains(where: \.isVisible) else {
             animate(to: 0, duration: 0)
             panels.forEach { $0.orderOut(nil) }
+            finishBlurFades()
             return
         }
         animate(to: 0, duration: fadeDuration) { [weak self] in
             DispatchQueue.main.async {
                 guard let self, self.transitionID == token, self.focusedWindow == nil else { return }
                 self.panels.forEach { $0.orderOut(nil) }
+                self.finishBlurFades()
             }
         }
     }
 
-    func show(window: FocusedWindow?) {
+    func show(window: FocusedWindow?, bounds: CGRect? = nil) {
         guard let window, window.number > 0, window.level >= 0, window.level < 24 else { hide(animated: true); return }
-        let screens = NSScreen.screens
-        let screensChanged = panels.count != screens.count || zip(panels, screens).contains { $0.frame != $1.frame }
+        let screenFrames = NSScreen.screens.map(\.frame)
+        let frames: [CGRect]
+        if displayScope == .activeDisplay, screenFrames.count > 1 {
+            let windowFrame = bounds.flatMap(Self.appKitFrame) ?? Self.frame(of: window)
+            guard let windowFrame, let index = FocusGeometry.displayIndex(for: windowFrame, in: screenFrames) else {
+                hide(animated: true)
+                return
+            }
+            frames = [screenFrames[index]]
+        } else {
+            frames = screenFrames
+        }
+        let screensChanged = panels.map(\.frame) != frames
         if screensChanged {
             panels.forEach { $0.close() }
-            panels = screens.map { makePanel(frame: $0.frame) }
+            panels = frames.map { makePanel(frame: $0) }
         }
         guard screensChanged || focusedWindow != window || panels.contains(where: { !$0.isVisible }) else { return }
         transitionID += 1
         let token = transitionID
-        let target = Float(FocusGeometry.opacity(opacity))
+        let target = appearance.opacity
         let previous = focusedWindow
         let settled = !screensChanged && previous != nil && panels.allSatisfy(\.isVisible)
         focusedWindow = window
         veil?.orderOut(nil)
-        // Windows already behind the shade stay dimmed. Only the window losing focus
-        // fades down, under a veil of its own; then the shade moves behind the new window.
-        if settled, let previous, fadeDuration > 0, let frame = Self.frame(of: previous) {
+        finishBlurFades()
+        // Only animate a previous window that is still below the new focus.
+        if settled, let previous, fadeDuration > 0, let frame = Self.frame(of: previous, behind: window) {
+            if appearance.effect == .blur {
+                // The same full-display blur supplies every frame, including the settled one.
+                for panel in panels {
+                    (panel.contentView as? BackdropView)?.fadeBlur(in: panel.convertFromScreen(frame),
+                                                                 duration: fadeDuration, curve: fadeCurve)
+                }
+                place(below: window)
+                return
+            }
             place(below: previous)
             let veil = self.veil ?? makePanel(frame: frame, cornerRadius: 10)
             self.veil = veil
             veil.setFrame(frame, display: false)
             veil.level = NSWindow.Level(rawValue: previous.level)
-            veil.order(.above, relativeTo: previous.number)
             animate(to: 0, duration: 0, layers: [veil])
-            animate(to: target, duration: fadeDuration, layers: [veil]) { [weak self] in
+            veil.order(.above, relativeTo: previous.number)
+            animate(to: target, duration: fadeDuration, layers: [veil], startingAt: 0) { [weak self] in
                 DispatchQueue.main.async {
                     guard let self, self.transitionID == token else { return }
                     self.place(below: window); veil.orderOut(nil)
@@ -91,6 +128,10 @@ final class Dimmer {
         if !settled { animate(to: target, duration: fadeDuration) }
     }
 
+    private func finishBlurFades() {
+        for panel in panels { (panel.contentView as? BackdropView)?.finishBlurFade() }
+    }
+
     private func place(below window: FocusedWindow) {
         for panel in panels {
             panel.level = NSWindow.Level(rawValue: window.level)
@@ -101,39 +142,45 @@ final class Dimmer {
     private func makePanel(frame: CGRect, cornerRadius: CGFloat = 0) -> DimmerPanel {
         let panel = DimmerPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.isReleasedWhenClosed = false
+        panel.setFrame(frame, display: false)
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         panel.animationBehavior = .none
         panel.backgroundColor = .clear; panel.isOpaque = false
         panel.hasShadow = false; panel.ignoresMouseEvents = true
         panel.hidesOnDeactivate = false
-        let shade = NSView(frame: CGRect(origin: .zero, size: frame.size))
-        shade.autoresizingMask = [.width, .height]
-        shade.wantsLayer = true
-        shade.layer?.backgroundColor = NSColor.black.cgColor
-        shade.layer?.cornerRadius = cornerRadius; shade.layer?.cornerCurve = .continuous
-        shade.layer?.opacity = 0
-        panel.contentView = shade
+        let backdrop = BackdropView(frame: CGRect(origin: .zero, size: frame.size), cornerRadius: cornerRadius)
+        backdrop.apply(appearance)
+        panel.contentView = backdrop
         panel.setAccessibilityElement(false)
         return panel
     }
 
     // Window Server bounds (top-left origin) converted to AppKit screen coordinates.
-    private static func frame(of window: FocusedWindow) -> CGRect? {
-        guard let info = (CGWindowListCopyWindowInfo(.optionIncludingWindow, CGWindowID(window.number)) as? [[String: Any]])?.first,
+    private static func frame(of window: FocusedWindow, behind foreground: FocusedWindow? = nil) -> CGRect? {
+        let options: CGWindowListOption = foreground == nil ? .optionIncludingWindow : [.optionOnScreenBelowWindow, .excludeDesktopElements]
+        let reference = CGWindowID(foreground?.number ?? window.number)
+        guard let windows = CGWindowListCopyWindowInfo(options, reference) as? [[String: Any]],
+              let info = windows.first(where: { ($0[kCGWindowNumber as String] as? NSNumber)?.intValue == window.number }),
               info[kCGWindowIsOnscreen as String] as? Bool == true,
+              foreground == nil || (info[kCGWindowLayer as String] as? NSNumber)?.intValue == window.level,
               let bounds = info[kCGWindowBounds as String] as? NSDictionary,
-              let rect = CGRect(dictionaryRepresentation: bounds),
-              let primary = NSScreen.screens.first else { return nil }
+              let rect = CGRect(dictionaryRepresentation: bounds) else { return nil }
+        return appKitFrame(rect)
+    }
+
+    private static func appKitFrame(_ rect: CGRect) -> CGRect? {
+        guard let primary = NSScreen.screens.first else { return nil }
         return CGRect(x: rect.minX, y: primary.frame.maxY - rect.maxY, width: rect.width, height: rect.height)
     }
 
-    private func animate(to value: Float, duration: Double, layers panels: [DimmerPanel]? = nil, completion: (() -> Void)? = nil) {
+    private func animate(to value: Float, duration: Double, layers panels: [DimmerPanel]? = nil,
+                         startingAt start: Float? = nil, completion: (() -> Void)? = nil) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         if duration > 0 { CATransaction.setCompletionBlock(completion) }
         for panel in panels ?? self.panels {
             guard let layer = panel.contentView?.layer else { continue }
-            let current = layer.presentation()?.opacity ?? layer.opacity
+            let current = start ?? layer.presentation()?.opacity ?? layer.opacity
             layer.removeAnimation(forKey: "hush.fade")
             layer.opacity = value
             if duration > 0 {

@@ -33,3 +33,21 @@ Hush uses Sparkle 2.10 (SwiftPM) for in-app updates. The feed is `appcast.xml` o
 An end-to-end check used a 0.2.1 copy with a separate bundle ID and a local signed feed: it downloaded a 9.9.9 build automatically and replaced itself on quit with a valid signature. Builds are signed with a self-signed "Hush Signing" certificate in the login Keychain, so the designated requirement (`identifier "com.musaamir.hush" and certificate leaf = H"3e50…"`) and Accessibility approval stay the same across rebuilds and updates. Without the certificate, `build.sh` falls back to ad-hoc signing with a warning and `release.sh` refuses to publish. Gatekeeper still rejects the app until it is notarized with a Developer ID; switching to one will reset Accessibility once.
 
 After switching to the Hush Signing certificate and granting Accessibility once, a rebuilt app launched still trusted (Settings did not auto-open).
+
+## Liquid Glass and welcome tour
+
+Run `swift test --build-system native` for the core and AppKit tests, including first-launch persistence and upgrades from an existing preference store. The universal build targets macOS 14 on both architectures. Use macOS 26 or later to review the native glass controls, and macOS 14 or 15 to review the standard-material fallback.
+
+For first-launch verification, start from a fresh preferences domain. Check that the tour opens, explains Accessibility before showing the system prompt, and can finish through Not Now. Enable Accessibility while the tour is open and check that the permission step offers Continue. Reopen the tour from Settings → About. In the menu bar, check that adjusting intensity updates Settings, expanding Pause Dimming keeps every duration visible, Resume Dimming restores the control state, and clicking outside dismisses the panel. Check the keyboard path with the system’s Keyboard Navigation setting enabled.
+
+After `./build.sh universal`, run `syspolicy_check distribution build/Hush.app`. The build removes absolute toolchain runpaths from both slices before signing. The local Hush Signing certificate supports development builds. Public direct distribution still requires a Developer ID signature and a stapled notarization ticket.
+
+## Background effects and gestures
+
+Use the two Appearance cards to compare Dim and Blur over a high-contrast background window. In Blur mode, vary the Blur and Darkness sliders independently. Test zero Blur and then a high strength, and change Grain with a still background to check that the texture stays in place. The active window stays sharp. Changes should take effect immediately, and Reduce Transparency should temporarily substitute Dim. Move a focused window between two displays while General → Display coverage is set to Active Display. The effect should move when most of the window reaches the other display. All Displays should continue to cover both.
+
+In Settings → Gestures, enable cursor shake and try a quick horizontal back-and-forth with another app in front. Check each modifier and try slow motion, trackpad scrolling, and window drags. Hold Shift while shaking and release it to restore the effect. The automated detector tests cover timing, sensitivity, cooldown, jitter, and diagonal movement. Also check the menu bar’s More menu for the frontmost app and the corresponding shortcut in Settings → Shortcuts.
+
+The live blur adjusts the radius on compatible AppKit compositor layers and uses stock material blending when the layer layout is unavailable. Test both transparent and Reduce Transparency modes on a release build.
+
+To check a focus fade, start with a large window in front, then focus a smaller overlapping window. The previous window should fade into Dim or Blur while the new window stays sharp and the rest of the background stays steady. Watch the previous window’s edges as the blur finishes for a jump in the surrounding background. Repeat in reverse before the fade finishes, then try with fades disabled.

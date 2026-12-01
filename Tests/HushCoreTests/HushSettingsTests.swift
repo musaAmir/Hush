@@ -10,6 +10,24 @@ final class HushSettingsTests: XCTestCase {
     }
     override func tearDown() { defaults.removePersistentDomain(forName: suite); defaults = nil }
 
+    func testWelcomeIsShownForFirstLaunchAndCanBeDismissedWithoutPermission() {
+        let settings = HushSettings(defaults: defaults)
+        XCTAssertTrue(settings.prepareWelcomeForLaunch(accessibilityGranted: false))
+        settings.enabled = true
+        settings.hasSeenWelcome = true
+        XCTAssertFalse(HushSettings(defaults: defaults).prepareWelcomeForLaunch(accessibilityGranted: false))
+    }
+
+    func testOnlyExistingInstallationsWithPermissionSkipWelcomeOnUpgrade() {
+        let settings = HushSettings(defaults: defaults)
+        XCTAssertTrue(settings.prepareWelcomeForLaunch(accessibilityGranted: true))
+        settings.enabled = false
+        XCTAssertTrue(settings.prepareWelcomeForLaunch(accessibilityGranted: false))
+        XCTAssertFalse(settings.prepareWelcomeForLaunch(accessibilityGranted: true))
+        XCTAssertFalse(settings.prepareWelcomeForLaunch(accessibilityGranted: false))
+        XCTAssertFalse(settings.enabled)
+    }
+
     func testExistingPreferencesSurviveAndStartupPolicyIsIndependent() {
         defaults.set(false, forKey: "enabled"); defaults.set(0.63, forKey: "intensity")
         let settings = HushSettings(defaults: defaults)
@@ -19,6 +37,56 @@ final class HushSettingsTests: XCTestCase {
         settings.startup = .disabled; settings.enabled = true; XCTAssertFalse(settings.enabledAtLaunch)
         settings.startup = .remember; XCTAssertTrue(settings.enabledAtLaunch)
     }
+    func testFocusPreferencesPreserveLegacyDefaultsAndPersistOptInChanges() {
+        defaults.set(0.63, forKey: "intensity")
+        let settings = HushSettings(defaults: defaults)
+        XCTAssertEqual(settings.effect, .dim)
+        XCTAssertEqual(settings.tint, .neutral)
+        XCTAssertEqual(settings.displayScope, .allDisplays)
+        XCTAssertFalse(settings.shakeEnabled)
+        XCTAssertNil(settings.shortcut(for: .switchEffect))
+        settings.effect = .blur
+        settings.tint = .indigo
+        settings.displayScope = .activeDisplay
+        settings.shakeEnabled = true
+        settings.shakeModifier = .option
+        settings.shakeSensitivity = .high
+        settings.shakePeekEnabled = false
+        let reloaded = HushSettings(defaults: defaults)
+        XCTAssertEqual(reloaded.effect, .blur)
+        XCTAssertEqual(reloaded.effect.respectingReduceTransparency(true), .dim)
+        XCTAssertEqual(reloaded.tint, .indigo)
+        XCTAssertEqual(reloaded.intensity, 0.63)
+        XCTAssertEqual(reloaded.displayScope, .activeDisplay)
+        XCTAssertTrue(reloaded.shakeEnabled)
+        XCTAssertEqual(reloaded.shakeModifier, .option)
+        XCTAssertEqual(reloaded.shakeSensitivity, .high)
+        XCTAssertFalse(reloaded.shakePeekEnabled)
+    }
+
+    func testBlurAndGrainAreIndependentOfDarknessAndMode() {
+        let settings = HushSettings(defaults: defaults)
+        XCTAssertEqual(settings.blurAmount, 0.62)
+        XCTAssertEqual(settings.grainAmount, 0)
+        settings.effect = .blur
+        settings.intensity = 0.33
+        settings.blurAmount = 0.76
+        settings.grainAmount = 0.28
+        settings.effect = .dim
+        let reloaded = HushSettings(defaults: defaults)
+        XCTAssertEqual(reloaded.intensity, 0.33)
+        XCTAssertEqual(reloaded.blurAmount, 0.76)
+        XCTAssertEqual(reloaded.grainAmount, 0.28)
+        reloaded.blurAmount = -0.5
+        reloaded.grainAmount = 1.5
+        XCTAssertEqual(reloaded.blurAmount, 0)
+        XCTAssertEqual(reloaded.grainAmount, 1)
+        reloaded.blurAmount = .nan
+        reloaded.grainAmount = .infinity
+        XCTAssertEqual(reloaded.blurAmount, 0.62)
+        XCTAssertEqual(reloaded.grainAmount, 0)
+    }
+
     func testFadeBoundsAndReduceMotionOverride() {
         let settings = HushSettings(defaults: defaults)
         XCTAssertEqual(settings.fadeDuration, 0.5)

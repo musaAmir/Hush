@@ -3,6 +3,15 @@ import CoreGraphics
 @testable import HushCore
 
 final class FocusGeometryTests: XCTestCase {
+    func testActiveDisplayUsesLargestWindowOverlapAndHandlesNegativeCoordinates() {
+        let screens = [CGRect(x: 0, y: 0, width: 1440, height: 900),
+                       CGRect(x: -1280, y: 120, width: 1280, height: 800)]
+        XCTAssertEqual(FocusGeometry.displayIndex(for: CGRect(x: -200, y: 210, width: 300, height: 200), in: screens), 1)
+        XCTAssertEqual(FocusGeometry.displayIndex(for: CGRect(x: -100, y: 210, width: 300, height: 200), in: screens), 0)
+        XCTAssertEqual(FocusGeometry.displayIndex(for: CGRect(x: -150, y: 210, width: 300, height: 200), in: screens), 0)
+        XCTAssertNil(FocusGeometry.displayIndex(for: CGRect(x: 1440, y: 0, width: 100, height: 100), in: screens))
+    }
+
     func testOpacityCannotBlankTheScreen() {
         XCTAssertEqual(FocusGeometry.opacity(.nan),0.45)
         XCTAssertEqual(FocusGeometry.opacity(1),0.85)

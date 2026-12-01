@@ -3,7 +3,7 @@ import ApplicationServices
 import HushCore
 
 final class FocusTracker {
-    var onWindow: ((FocusedWindow?) -> Void)?
+    var onWindow: ((FocusedWindow?, CGRect?) -> Void)?
     var onPermission: ((Bool) -> Void)?
     var shouldDimApplication: ((String?) -> Bool)?
     private let queue = DispatchQueue(label: "com.musaamir.hush.accessibility", qos: .userInitiated)
@@ -14,11 +14,13 @@ final class FocusTracker {
     private var needsRefresh = false
     private var suspended = false
     private var pending: DispatchWorkItem?
+    private var pendingMovement: DispatchWorkItem?
     // Accessed only by the serial accessibility queue.
     private var observer: AXObserver?
     private var app: AXUIElement?
     private var window: AXUIElement?
     private var pid: pid_t = 0
+    private var observesMovement = false
     private let windowEvents = [kAXResizedNotification,
         kAXUIElementDestroyedNotification, kAXWindowMiniaturizedNotification, kAXWindowDeminiaturizedNotification]
 
@@ -41,7 +43,7 @@ final class FocusTracker {
             subscriptions.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 self?.suspended = true
                 self?.generation += 1
-                self?.onWindow?(nil)
+                self?.onWindow?(nil, nil)
             })
         }
         subscriptions.append(NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in self?.refresh() })
@@ -53,23 +55,52 @@ final class FocusTracker {
         needsRefresh = false
         generation += 1
         pending?.cancel(); pending = nil
+        pendingMovement?.cancel(); pendingMovement = nil
         subscriptions.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0); NotificationCenter.default.removeObserver($0) }
         subscriptions.removeAll()
         queue.async { self.clearObservation() }
-        onWindow?(nil)
+        onWindow?(nil, nil)
     }
 
     func refresh() {
         guard enabled, !suspended else { return }
         guard pending == nil else { return }
-        // Coalesce focus notifications within one main-loop turn. Window movement
-        // needs no reads or redraws: the shade remains below the actual window.
+        // Coalesce focus notifications within one main-loop turn.
         let work = DispatchWorkItem { [weak self] in
             self?.pending = nil
             self?.readFrontWindow()
         }
         pending = work
         DispatchQueue.main.async(execute: work)
+    }
+
+    func setTracksWindowMovement(_ track: Bool) {
+        queue.async {
+            guard self.observesMovement != track else { return }
+            self.observesMovement = track
+            if let observer = self.observer, let window = self.window {
+                self.observeMovement(track, of: window, with: observer)
+            }
+        }
+    }
+
+    private func observeMovement(_ track: Bool, of window: AXUIElement, with observer: AXObserver) {
+        if track {
+            AXObserverAddNotification(observer, window, kAXMovedNotification as CFString, Unmanaged.passUnretained(self).toOpaque())
+        } else {
+            AXObserverRemoveNotification(observer, window, kAXMovedNotification as CFString)
+        }
+    }
+
+    private func windowMoved() {
+        guard enabled, !suspended, pendingMovement == nil else { return }
+        // A drag only needs enough reads to detect that the window crossed a display boundary.
+        let work = DispatchWorkItem { [weak self] in
+            self?.pendingMovement = nil
+            self?.refresh()
+        }
+        pendingMovement = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: work)
     }
 
     private func readFrontWindow() {
@@ -81,7 +112,7 @@ final class FocusTracker {
         guard trusted, let front = NSWorkspace.shared.frontmostApplication,
               front.processIdentifier != ProcessInfo.processInfo.processIdentifier,
               shouldDimApplication?(front.bundleIdentifier) != false else {
-            onWindow?(nil)
+            onWindow?(nil, nil)
             queue.async { self.clearObservation() }
             return
         }
@@ -96,10 +127,14 @@ final class FocusTracker {
                 AXUIElementSetMessagingTimeout(element, 0.15)
                 self.app = element
                 var created: AXObserver?
-                if AXObserverCreate(frontPID, { _, _, _, context in
+                if AXObserverCreate(frontPID, { _, _, event, context in
                     guard let context else { return }
                     let tracker = Unmanaged<FocusTracker>.fromOpaque(context).takeUnretainedValue()
-                    DispatchQueue.main.async { tracker.refresh() }
+                    let moved = (event as String) == kAXMovedNotification
+                    DispatchQueue.main.async {
+                        if moved { tracker.windowMoved() }
+                        else { tracker.refresh() }
+                    }
                 }, &created) == .success, let created {
                     self.observer = created
                     let context = Unmanaged.passUnretained(self).toOpaque()
@@ -119,11 +154,13 @@ final class FocusTracker {
             if self.window == nil || !CFEqual(self.window!, focusedWindow) {
                 if let old = self.window, let observer = self.observer {
                     self.windowEvents.forEach { AXObserverRemoveNotification(observer, old, $0 as CFString) }
+                    if self.observesMovement { self.observeMovement(false, of: old, with: observer) }
                 }
                 self.window = focusedWindow
                 if let observer = self.observer {
                     let context = Unmanaged.passUnretained(self).toOpaque()
                     self.windowEvents.forEach { AXObserverAddNotification(observer, focusedWindow, $0 as CFString, context) }
+                    if self.observesMovement { self.observeMovement(true, of: focusedWindow, with: observer) }
                 }
             }
             var positionValue: CFTypeRef?
@@ -152,15 +189,15 @@ final class FocusTracker {
                 return WindowCandidate(number: number.intValue, level: level.intValue, ownerPID: owner.int32Value,
                                        frame: rect, alpha: (item[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1)
             }
-            self.deliver(WindowMatching.focusedWindow(ownerPID: frontPID, frame: frame, candidates: candidates), token: token)
+            self.deliver(WindowMatching.focusedWindow(ownerPID: frontPID, frame: frame, candidates: candidates), bounds: frame, token: token)
         }
     }
 
-    private func deliver(_ window: FocusedWindow?, token: Int) {
+    private func deliver(_ window: FocusedWindow?, bounds: CGRect? = nil, token: Int) {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.readInFlight = false
-            if self.enabled, !self.suspended, self.generation == token { self.onWindow?(window) }
+            if self.enabled, !self.suspended, self.generation == token { self.onWindow?(window, bounds) }
             if self.needsRefresh { self.needsRefresh = false; self.refresh() }
         }
     }

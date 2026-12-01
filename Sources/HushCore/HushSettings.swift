@@ -2,7 +2,7 @@ import Foundation
 
 public enum StartupBehavior: String, CaseIterable { case remember, enabled, disabled }
 public enum FadeCurve: String, CaseIterable { case smooth, linear }
-public enum ShortcutAction: String, CaseIterable { case toggle, enable, disable }
+public enum ShortcutAction: String, CaseIterable { case toggle, enable, disable, switchEffect, toggleAppException }
 
 public struct KeyboardShortcut: Codable, Equatable {
     public static let shift: UInt32 = 1, control: UInt32 = 2, option: UInt32 = 4, command: UInt32 = 8
@@ -33,6 +33,15 @@ public struct ExcludedApplication: Codable, Equatable {
 public final class HushSettings {
     private let defaults: UserDefaults
     public init(defaults: UserDefaults = .standard) { self.defaults = defaults }
+    public var hasSeenWelcome: Bool {
+        get { defaults.bool(forKey: "hasSeenWelcome") }
+        set { defaults.set(newValue, forKey: "hasSeenWelcome") }
+    }
+    public func prepareWelcomeForLaunch(accessibilityGranted: Bool) -> Bool {
+        // Existing installations with permission can keep working without repeating setup.
+        if accessibilityGranted && defaults.object(forKey: "enabled") != nil { hasSeenWelcome = true }
+        return !hasSeenWelcome
+    }
     public var enabled: Bool {
         get { defaults.object(forKey: "enabled") as? Bool ?? true }
         set { defaults.set(newValue, forKey: "enabled") }
@@ -47,6 +56,42 @@ public final class HushSettings {
     public var intensity: Double {
         get { FocusGeometry.opacity(defaults.object(forKey: "intensity") as? Double ?? 0.45) }
         set { defaults.set(FocusGeometry.opacity(newValue), forKey: "intensity") }
+    }
+    public var blurAmount: Double {
+        get { FocusGeometry.unitAmount(defaults.object(forKey: "blurAmount") as? Double ?? 0.62, fallback: 0.62) }
+        set { defaults.set(FocusGeometry.unitAmount(newValue, fallback: 0.62), forKey: "blurAmount") }
+    }
+    public var grainAmount: Double {
+        get { FocusGeometry.unitAmount(defaults.object(forKey: "grainAmount") as? Double ?? 0, fallback: 0) }
+        set { defaults.set(FocusGeometry.unitAmount(newValue, fallback: 0), forKey: "grainAmount") }
+    }
+    public var effect: FocusEffect {
+        get { FocusEffect(rawValue: defaults.string(forKey: "focusEffect") ?? "") ?? .dim }
+        set { defaults.set(newValue.rawValue, forKey: "focusEffect") }
+    }
+    public var tint: FocusTint {
+        get { FocusTint(rawValue: defaults.string(forKey: "focusTint") ?? "") ?? .neutral }
+        set { defaults.set(newValue.rawValue, forKey: "focusTint") }
+    }
+    public var displayScope: DisplayScope {
+        get { DisplayScope(rawValue: defaults.string(forKey: "displayScope") ?? "") ?? .allDisplays }
+        set { defaults.set(newValue.rawValue, forKey: "displayScope") }
+    }
+    public var shakeEnabled: Bool {
+        get { defaults.bool(forKey: "shakeEnabled") }
+        set { defaults.set(newValue, forKey: "shakeEnabled") }
+    }
+    public var shakeModifier: ShakeModifier {
+        get { ShakeModifier(rawValue: defaults.string(forKey: "shakeModifier") ?? "") ?? .none }
+        set { defaults.set(newValue.rawValue, forKey: "shakeModifier") }
+    }
+    public var shakeSensitivity: ShakeSensitivity {
+        get { ShakeSensitivity(rawValue: defaults.string(forKey: "shakeSensitivity") ?? "") ?? .medium }
+        set { defaults.set(newValue.rawValue, forKey: "shakeSensitivity") }
+    }
+    public var shakePeekEnabled: Bool {
+        get { defaults.object(forKey: "shakePeekEnabled") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "shakePeekEnabled") }
     }
     public var fadesEnabled: Bool {
         get { defaults.object(forKey: "fadesEnabled") as? Bool ?? true }

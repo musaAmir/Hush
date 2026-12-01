@@ -13,12 +13,28 @@ cp Resources/Info.plist "$APP/Contents/Info.plist"
 # The Xcode SwiftPM backend currently records the deployment target as the SDK
 # version. Native SwiftPM links the installed SDK, enabling modern AppKit styling.
 BINS=()
+INPUTS=()
 for ARCH in "${ARCHITECTURES[@]}"; do
   swift build --build-system native -c release --arch "$ARCH" --scratch-path "build/spm-$ARCH"
-  BINS+=("$(swift build --build-system native -c release --arch "$ARCH" --scratch-path "build/spm-$ARCH" --show-bin-path)")
+  BIN="$(swift build --build-system native -c release --arch "$ARCH" --scratch-path "build/spm-$ARCH" --show-bin-path)"
+  BINS+=("$BIN")
+  SLICE="$STAGING/$NAME-$ARCH"
+  cp "$BIN/$NAME" "$SLICE"
+  # Keep the system Swift runtime and the bundle's relative Frameworks path.
+  # SwiftPM can add absolute toolchain paths that fail Apple's distribution checks.
+  RPATHS="$(otool -l "$SLICE" | awk '
+    $1 == "cmd" { rpath = ($2 == "LC_RPATH") }
+    rpath && $1 == "path" {
+      sub(/^[[:space:]]*path /, "")
+      sub(/ \(offset [0-9]+\)$/, "")
+      if ($0 ~ /^\// && $0 !~ /^\/(usr\/lib|System\/Library)\//) print
+    }
+  ')"
+  while IFS= read -r RPATH; do
+    if [[ -n "$RPATH" ]]; then install_name_tool -delete_rpath "$RPATH" "$SLICE"; fi
+  done <<< "$RPATHS"
+  INPUTS+=("$SLICE")
 done
-INPUTS=()
-for BIN in "${BINS[@]}"; do INPUTS+=("$BIN/$NAME"); done
 lipo -create "${INPUTS[@]}" -output "$APP/Contents/MacOS/$NAME"
 strip -x "$APP/Contents/MacOS/$NAME"
 # Sparkle's universal framework keeps its own signature; the app is signed around it.
