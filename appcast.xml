@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+  <channel>
+    <title>Hush</title>
+    <item>
+      <title>Hush 0.2.1</title>
+      <pubDate>Tue, 01 Dec 2026 11:49:20 +0000</pubDate>
+      <sparkle:version>4</sparkle:version>
+      <sparkle:shortVersionString>0.2.1</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[<p>Hush can now blur the background instead of dimming it, with optional tints and film grain. Shake the cursor to turn Hush on or off, and hold Shift to peek. New Welcome tour and redesigned controls. Fixes: a fade no longer gets stuck when the display settings change mid-fade, an expired pause now ends when your Mac wakes, the shortcut recorder keeps its prompt, and Hush retries apps that were too busy to answer.</p>]]></description>
+      <enclosure url="https://github.com/musaAmir/Hush/releases/download/v0.2.1/Hush-0.2.1.zip" sparkle:edSignature="uXv4OT1WvgPx6dNGn2m0lq+dBzOKxb3XXpi9ua7mCZ7dNfZhJjLlXckCbDmpvN80WG+DCDi4oBYMaBLSpAv9Bw==" length="1701331" type="application/octet-stream"/>
+    </item>
+  </channel>
+</rss>
